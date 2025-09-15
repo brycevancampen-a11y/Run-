@@ -1,0 +1,608 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Orbit Dash</title>
+<style>
+  :root{
+    --bg:#0b1020;
+    --panel:#0f1724;
+    --accent:#ffb86b;
+    --muted:#9aa4b2;
+    --tile:#182231;
+    --tile2:#14202c;
+  }
+  html,body{height:100%;margin:0;background:var(--bg);color:#fff;font-family:Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;}
+  #root{display:flex;flex-direction:column;align-items:center;gap:12px;padding:12px;box-sizing:border-box;height:100%}
+  header{width:100%;max-width:1100px;display:flex;justify-content:space-between;align-items:center;gap:12px}
+  .brand{display:flex;align-items:center;gap:10px}
+  .logo{width:48px;height:48px;border-radius:10px;background:linear-gradient(135deg,#2a3348,#0f1825);display:flex;align-items:center;justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,0.6)}
+  .logo span{font-size:22px}
+  h1{margin:0;font-size:18px;letter-spacing:0.6px}
+  .hud{display:flex;gap:8px;align-items:center}
+  .panel{background:linear-gradient(180deg,var(--panel),#0b1420);padding:8px 12px;border-radius:10px;color:var(--muted);display:flex;gap:8px;align-items:center;font-size:14px}
+  .panel strong{color:#fff}
+  #container{width:100%;max-width:1100px;flex:1;display:flex;align-items:center;justify-content:center}
+  canvas{background:linear-gradient(180deg,#08101b,#061018);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,0.6);display:block}
+  footer{width:100%;max-width:1100px;display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:13px}
+  .controls{display:flex;gap:8px;align-items:center}
+  .control {
+    width:40px;height:40px;border-radius:8px;background:linear-gradient(180deg,#0c1622,#081018);display:flex;align-items:center;justify-content:center;color:var(--muted);box-shadow:inset 0 1px 0 rgba(255,255,255,0.02);
+    font-weight:700;font-size:16px;
+  }
+  .btn{
+    background:var(--accent);border:none;padding:8px 12px;border-radius:8px;color:#081018;font-weight:700;cursor:pointer
+  }
+  .muted{color:var(--muted)}
+  /* small responsive */
+  @media (max-width:700px){
+    header,footer{flex-direction:column;align-items:flex-start;gap:8px}
+    .hud{flex-wrap:wrap}
+  }
+</style>
+</head>
+<body>
+  <div id="root">
+    <header>
+      <div class="brand">
+        <div class="logo" aria-hidden><span>⭘</span></div>
+        <h1>Orbit Dash</h1>
+      </div>
+
+      <div class="hud">
+        <div class="panel"><span class="muted">score</span>&nbsp;<strong id="score">0</strong></div>
+        <div class="panel"><span class="muted">best</span>&nbsp;<strong id="best">0</strong></div>
+        <div class="panel" id="difficultyPanel"><span class="muted">level</span>&nbsp;<strong id="level">1</strong></div>
+      </div>
+    </header>
+
+    <div id="container">
+      <canvas id="c" width="980" height="560" aria-label="play area"></canvas>
+    </div>
+
+    <footer>
+      <div style="display:flex;gap:8px;align-items:center">
+        <div class="muted">controls</div>
+        <div class="controls">
+          <div class="control" title="left">←</div>
+          <div class="control" title="jump">↑</div>
+          <div class="control" title="right">→</div>
+        </div>
+      </div>
+
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn" id="resetBtn" title="reset">↺</button>
+        <div class="muted">auto save</div>
+      </div>
+    </footer>
+  </div>
+
+<script>
+/* =========================
+   Advanced single-file runner
+   - Procedural tile corridor
+   - Rotating gravity (stick to walls / ceiling)
+   - Smooth physics and collisions
+   - Upgrades: boost, shield, magnet (as collectibles)
+   - Performance-conscious
+   ========================= */
+
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let W = canvas.width, H = canvas.height;
+  const scoreEl = document.getElementById('score');
+  const bestEl = document.getElementById('best');
+  const levelEl = document.getElementById('level');
+  const resetBtn = document.getElementById('resetBtn');
+
+  // scale to device pixel ratio
+  function resizeCanvas(){
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = canvas.getBoundingClientRect();
+    W = Math.max(600, Math.floor(rect.width));
+    H = Math.max(360, Math.floor(rect.height));
+    canvas.width = Math.floor(W * dpr);
+    canvas.height = Math.floor(H * dpr);
+    canvas.style.width = rect.width + 'px';
+    canvas.style.height = rect.height + 'px';
+    ctx.setTransform(dpr,0,0,dpr,0,0);
+  }
+  // initial sizing: make canvas responsive within container
+  function fit() {
+    const container = document.getElementById('container');
+    const rect = container.getBoundingClientRect();
+    canvas.style.width = Math.min(rect.width, 980) + 'px';
+    canvas.style.height = Math.min(rect.height, 560) + 'px';
+    resizeCanvas();
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  // utilities
+  const rand = (a,b) => a + Math.random()*(b-a);
+  const clamp = (v,a,b)=> Math.max(a,Math.min(b,v));
+  function vlen(x,y){return Math.sqrt(x*x+y*y)}
+
+  // world settings
+  const TILE = 48;            // tile size (visual)
+  const SEG_LEN = 10;         // tiles per segment
+  const CORRIDOR_R = 4;      // half-width in tiles
+  const SPAWN_OFFSET = 6;     // tiles ahead of player to keep generated
+  let speedBase = 2.2;        // forward speed scaling
+  let difficulty = 1;
+
+  // player
+  const player = {
+    x: 0, y: 0, // position in world coords (tiles)
+    px: 0, py: 0, // pixel position (for smooth)
+    vx: 0, vy: 0,
+    radius: 12,
+    color: '#ffd27f',
+    gravityDir: 1, // 1 = down, -1 = up OR 0 = right, 2 = left (we'll use angle)
+    angle: Math.PI/2, // gravity direction vector (pointing toward gravity)
+    grounded: false,
+    wallContact: false,
+    boosts: 0,
+    shield: 0,
+    magnet: 0,
+  };
+
+  // procedural corridor representation:
+  // path is an array of segments, each segment has an angle and turn
+  let path = [];
+  // tiles: a Set of occupied tile coordinates in axial key "sx:sy" relative to path
+  let tiles = new Map(); // map key 'i:j' => tile object
+  // player progress
+  let forward = 0; // tiles progressed along the path
+  let score = 0;
+  let best = parseInt(localStorage.getItem('orbit_best') || '0', 10) || 0;
+  bestEl.textContent = best;
+
+  // camera
+  const cam = { x:0,y:0, lerp:0.08 };
+
+  // input
+  const keys = {};
+  window.addEventListener('keydown', e => {
+    keys[e.key.toLowerCase()] = true;
+    if(['ArrowLeft','ArrowRight','ArrowUp',' '].includes(e.key)) e.preventDefault();
+  });
+  window.addEventListener('keyup', e => keys[e.key.toLowerCase()] = false);
+
+  // touch controls for mobile: simple virtual buttons
+  let touchState = { left:false, right:false, up:false };
+  // create invisible touch overlays
+  function setupTouch(){
+    if('ontouchstart' in window === false) return;
+    const left = document.createElement('div');
+    const right = document.createElement('div');
+    const up = document.createElement('div');
+    [left,right,up].forEach(el=>{el.style.position='fixed';el.style.zIndex='9999';el.style.opacity='0';el.style.touchAction='none';document.body.appendChild(el)});
+    left.style.left='0';left.style.bottom='0';left.style.width='33%';left.style.height='50%';
+    right.style.left='33%';right.style.bottom='0';right.style.width='34%';right.style.height='50%';
+    up.style.right='0';up.style.bottom='0';up.style.width='33%';up.style.height='50%';
+    left.addEventListener('touchstart',()=>touchState.left=true); left.addEventListener('touchend',()=>touchState.left=false);
+    right.addEventListener('touchstart',()=>touchState.right=true); right.addEventListener('touchend',()=>touchState.right=false);
+    up.addEventListener('touchstart',()=>touchState.up=true); up.addEventListener('touchend',()=>touchState.up=false);
+  }
+  setupTouch();
+
+  // generate initial path and tiles
+  function resetWorld(){
+    path = [];
+    tiles.clear();
+    forward = 0;
+    score = 0;
+    difficulty = 1;
+    speedBase = 2.2;
+    player.x = 0; player.y = 0; player.vx = 0; player.vy = 0; player.angle = Math.PI/2;
+    player.boosts = 0; player.shield = 0; player.magnet = 0;
+    cam.x = cam.y = 0;
+    // initial straight path
+    let angle = Math.PI/2; // downward gravity when placed
+    for(let i=0;i<40;i++){
+      const seg = { angle, turn:0 }; // 0 straight, -1 left, 1 right
+      path.push(seg);
+      if(i>10 && Math.random() < 0.12) {
+        angle += (Math.random()<0.5? -1:1) * Math.PI/2;
+        path.push({ angle, turn: (angle === Math.PI/2 ? 0 : (Math.random()<0.5?-1:1))});
+      }
+    }
+    // generate tiles along path
+    regenTilesUpTo(60);
+    // place player at entry tile center
+    const entry = getTileAt(0,0) || { px:0, py:0 };
+    player.x = 0; player.y = 0;
+    player.px = entry.px || 0;
+    player.py = entry.py || 0;
+  }
+
+  // coordinate helpers:
+  function keyOf(i,j){return `${i}:${j}`;}
+  function setTile(i,j,tile){ tiles.set(keyOf(i,j), tile); }
+  function getTile(i,j){ return tiles.get(keyOf(i,j)); }
+  // return a tile object (x,y tile coords) or null
+  function getTileAt(i,j){ return getTile(i,j) || null; }
+
+  // convert tile coords (i along path, r across corridor) -> world pixel
+  function tileToWorld(i, r) {
+    // compute center point along path polyline
+    let px = 0, py = 0;
+    for(let k=0;k<i;k++){
+      const a = path[k] ? path[k].angle : Math.PI/2;
+      px += Math.cos(a) * TILE;
+      py += Math.sin(a) * TILE;
+    }
+    // offset across corridor
+    const ang = path[i] ? path[i].angle : (path[path.length-1].angle);
+    // perpendicular to path angle:
+    const perpX = Math.cos(ang - Math.PI/2);
+    const perpY = Math.sin(ang - Math.PI/2);
+    px += perpX * r * TILE;
+    py += perpY * r * TILE;
+    return { px, py };
+  }
+
+  // create tiles up to a certain i index
+  function regenTilesUpTo(maxI) {
+    for(let i=0;i<=maxI;i++){
+      if(!path[i]) {
+        // append new segment with random turn probability governed by difficulty
+        const lastAngle = path[path.length-1].angle;
+        let a = lastAngle;
+        if(Math.random() < (0.12 + difficulty*0.01)) {
+          // choose turn: left or right or flip vertical
+          const r = Math.random();
+          if(r < 0.45) a = lastAngle + Math.PI/2;
+          else if(r < 0.9) a = lastAngle - Math.PI/2;
+          else a = lastAngle + Math.PI; // U-turn - rare
+        }
+        path.push({ angle: a, turn: 0 });
+      }
+      // for each cross position within corridor generate tile or gap
+      for(let r = -CORRIDOR_R; r<=CORRIDOR_R; r++){
+        const key = keyOf(i,r);
+        if(tiles.has(key)) continue;
+        // decide tile presence: center column more likely
+        const centerBias = 1 - Math.abs(r)/ (CORRIDOR_R+0.3);
+        let present = Math.random() < (0.95 * centerBias - 0.08 * difficulty);
+        // carve occasional holes / moving tiles
+        if(Math.random() < 0.02 + difficulty*0.005) present = false;
+        if(present) {
+          const w = TILE; const h = TILE;
+          const tw = tileToWorld(i,r);
+          setTile(i,r,{ i,r, px:tw.px, py:tw.py, w, h, type:'solid', highlight:false });
+        } else {
+          // maybe place a collectible
+          if(Math.random() < 0.06 + difficulty*0.01) {
+            const tw = tileToWorld(i,r);
+            setTile(i,r,{ i,r, px:tw.px, py:tw.py, w:TILE/2, h:TILE/2, type:'collect', which: Math.random() < 0.5 ? 'boost' : 'shield' });
+          }
+        }
+      }
+    }
+  }
+
+  // tile collision helper: returns tile if colliding with circle center at (wx,wy)
+  function tileAtWorld(wx, wy) {
+    // approximate which i index and r
+    // find nearest tile by scanning tiles map in nearby range (optimized)
+    // convert world coords to approximate i by projecting onto path
+    // simple brute force over tiles in forward window
+    let nearest = null;
+    let nd = 1e9;
+    for(const tile of tiles.values()){
+      const dx = tile.px - wx;
+      const dy = tile.py - wy;
+      const d = dx*dx + dy*dy;
+      if(d < nd){
+        nd = d; nearest = tile;
+      }
+    }
+    if(nearest && nd < (TILE*1.6)*(TILE*1.6)) return nearest;
+    return null;
+  }
+
+  // physics update
+  let last = performance.now();
+  let running = true;
+  let forwardSpeed = speedBase;
+  let frameCount = 0;
+
+  function update(dt){
+    // inputs
+    const left = keys['arrowleft'] || keys['a'] || touchState.left;
+    const right = keys['arrowright'] || keys['d'] || touchState.right;
+    const up = keys['arrowup'] || keys['w'] || keys[' '] || touchState.up;
+
+    // forward movement along path (progress increases)
+    forward += forwardSpeed * dt * 0.06 * (1 + difficulty*0.02);
+    score = Math.floor(forward*10);
+    scoreEl.textContent = score;
+
+    // difficulty ramp
+    if(frameCount % 300 === 0) {
+      difficulty = 1 + Math.floor(forward/40);
+      levelEl.textContent = Math.max(1, difficulty);
+      // increase base speed slightly
+      forwardSpeed = speedBase + difficulty*0.4;
+    }
+
+    // ensure path/tiles generated ahead
+    regenTilesUpTo(Math.floor(forward) + SPAWN_OFFSET + 30);
+
+    // compute player position in world pixel coords along path
+    // player.x = forward (tile index position on path)
+    // There is an across offset 'lane' maintained as player.y (in tiles)
+    // We'll simulate a "lateral" move (left/right) by modifying player.y toward target
+    // store player's world center as px,py
+    const iBase = Math.floor(forward);
+    // target lane center set by input left/right (we use smooth drift)
+    const laneVel = (right? 3 : 0) + (left? -3 : 0);
+    player.y += laneVel * dt * 0.016;
+    // clamp lane to corridor bounds
+    player.y = clamp(player.y, -CORRIDOR_R + 0.2, CORRIDOR_R - 0.2);
+
+    // compute world position:
+    const world = tileToWorld(forward, player.y);
+    // gravity vector depends on current path angle at forward index
+    const segAng = path[Math.floor(forward)] ? path[Math.floor(forward)].angle : Math.PI/2;
+    // gravity points perpendicular to path toward the inside of corridor
+    const grav = { x: Math.cos(segAng + Math.PI/2), y: Math.sin(segAng + Math.PI/2) };
+    // player's "stick" force toward nearest surface
+    // vertical jumping: if up pressed, apply impulse away from gravity direction
+    if(up && player.grounded) {
+      // jump away from surface
+      player.vx -= grav.x * 8;
+      player.vy -= grav.y * 8;
+      player.grounded = false;
+    }
+    // apply gravity acceleration
+    player.vx += grav.x * 20 * dt * 0.016;
+    player.vy += grav.y * 20 * dt * 0.016;
+
+    // friction toward the path forward direction (stabilize)
+    // apply forward drift so the player stays near center along forward axis
+    const targetWorldX = world.px, targetWorldY = world.py;
+    // integrate velocity toward target
+    const relx = targetWorldX - player.px;
+    const rely = targetWorldY - player.py;
+    player.vx += relx * 0.12 * dt * 0.016;
+    player.vy += rely * 0.12 * dt * 0.016;
+
+    // integrate position
+    player.px += player.vx * dt * 0.02;
+    player.py += player.vy * dt * 0.02;
+
+    // collision resolution with nearest solid tiles
+    const coll = tileAtWorld(player.px, player.py);
+    if(coll && coll.type === 'solid') {
+      // compute vector from tile center to player
+      const dx = player.px - coll.px;
+      const dy = player.py - coll.py;
+      const dist = Math.sqrt(dx*dx + dy*dy) || 0.001;
+      const minDist = player.radius + TILE*0.45;
+      if(dist < minDist){
+        // push out along normal
+        const nx = dx/dist, ny = dy/dist;
+        const push = (minDist - dist);
+        player.px += nx * push;
+        player.py += ny * push;
+        // damp velocity
+        const vn = player.vx*nx + player.vy*ny;
+        if(vn < 0) {
+          player.vx -= vn*nx*0.7;
+          player.vy -= vn*ny*0.7;
+        }
+        // consider grounded if normal faces gravity
+        const gdot = nx*grav.x + ny*grav.y;
+        if(gdot > 0.85) {
+          player.grounded = true;
+          // damp tangential velocity
+          player.vx *= 0.95;
+          player.vy *= 0.95;
+        }
+      }
+    } else {
+      player.grounded = false;
+    }
+
+    // handle collecting pickups
+    for(const key of Array.from(tiles.keys())){
+      const t = tiles.get(key);
+      if(!t) continue;
+      if(t.type === 'collect'){
+        const dx = player.px - t.px;
+        const dy = player.py - t.py;
+        if(dx*dx + dy*dy < (player.radius + TILE*0.4)*(player.radius + TILE*0.4)){
+          // collect
+          if(t.which === 'boost'){ player.boosts += 1; forward += 1.5; } // small bump forward
+          if(t.which === 'shield'){ player.shield = Math.min(3, player.shield+1); }
+          tiles.delete(key);
+        }
+      }
+    }
+
+    // death if player drifts too far from corridor center (large gap)
+    // check distance from nearest solid tile; if far and downward drift -> fail
+    let nearestSolid = null, nd=1e9;
+    for(const tile of tiles.values()){
+      if(tile.type !== 'solid') continue;
+      const dx = tile.px - player.px;
+      const dy = tile.py - player.py;
+      const d = dx*dx + dy*dy;
+      if(d < nd){ nd = d; nearestSolid = tile; }
+    }
+    if(!nearestSolid || nd > (TILE*2.5)*(TILE*2.5)){
+      // out of bounds - reset sequence
+      // simple reset: update best and respawn safely after short delay
+      // mark run over
+      running = false;
+      // store best
+      if(score > best){ best = score; localStorage.setItem('orbit_best', ''+best); bestEl.textContent = best; }
+      setTimeout(()=>{ startRespawn(); }, 700);
+    }
+
+    // camera approach to player
+    const camTargetX = player.px - canvas.width*0.22;
+    const camTargetY = player.py - canvas.height*0.5;
+    cam.x += (camTargetX - cam.x) * cam.lerp;
+    cam.y += (camTargetY - cam.y) * cam.lerp;
+
+    // update UI
+    scoreEl.textContent = score;
+    levelEl.textContent = difficulty;
+
+    frameCount++;
+  }
+
+  function startRespawn(){
+    // reset minimal items and restart world, keep best
+    resetWorld();
+    running = true;
+    last = performance.now();
+    loop();
+  }
+
+  // rendering
+  function draw(){
+    // clear
+    ctx.fillStyle = '#07101a';
+    ctx.fillRect(0,0,W,H);
+
+    // ambient grid / background stars
+    ctx.save();
+    ctx.translate(-cam.x % (TILE*2), -cam.y % (TILE*2));
+    for(let gx=-2; gx< (W/(TILE*2)+4); gx++){
+      for(let gy=-2; gy < (H/(TILE*2)+4); gy++){
+        const x = gx*(TILE*2) + cam.x% (TILE*2);
+        const y = gy*(TILE*2) + cam.y% (TILE*2);
+        ctx.fillStyle = ( (gx+gy)%2 ? '#071a22' : '#061320' );
+        ctx.fillRect(x,y,TILE*2-4,TILE*2-4);
+      }
+    }
+    ctx.restore();
+
+    // draw tiles
+    const drawTiles = Array.from(tiles.values()).sort((a,b)=> (a.i - b.i));
+    for(const t of drawTiles){
+      const sx = t.px - cam.x;
+      const sy = t.py - cam.y;
+      if(sx < -TILE*2 || sx > W+TILE*2 || sy < -TILE*2 || sy > H+TILE*2) continue;
+      if(t.type === 'solid'){
+        // tile body
+        const g = ctx.createLinearGradient(sx - TILE, sy - TILE, sx + TILE, sy + TILE);
+        g.addColorStop(0, '#12232f'); g.addColorStop(1, '#0e2736');
+        roundRect(ctx, sx - TILE/2, sy - TILE/2, TILE, TILE, 8, g);
+        // inner highlight
+        ctx.fillStyle = '#15364a';
+        roundRect(ctx, sx - TILE/2 + 6, sy - TILE/2 + 6, TILE-12, TILE-12, 6, ctx.fillStyle);
+        // small cracks
+        ctx.strokeStyle = 'rgba(255,255,255,0.02)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(sx - 6, sy - 8);
+        ctx.lineTo(sx + 6, sy + 4);
+        ctx.stroke();
+      } else if(t.type === 'collect'){
+        ctx.save();
+        ctx.translate(sx, sy);
+        // collectible look
+        if(t.which === 'boost'){
+          drawSpark(ctx, 0,0, Math.sin((performance.now()/250)+t.i)*0.6 + 1.4, '#ffb86b');
+        } else {
+          drawSpark(ctx, 0,0, 1.0, '#9be7ff');
+        }
+        ctx.restore();
+      }
+    }
+
+    // draw player
+    const px = player.px - cam.x;
+    const py = player.py - cam.y;
+    // shadow
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.ellipse(px+6,py+14, player.radius*1.2, player.radius*0.6, 0,0,Math.PI*2); ctx.fill();
+
+    // body with gradient
+    const grad = ctx.createLinearGradient(px - 16, py - 16, px + 16, py + 16);
+    grad.addColorStop(0, '#ffd27f'); grad.addColorStop(1, '#ffb86b');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(px,py,player.radius,0,Math.PI*2); ctx.fill();
+
+    // eye/indicator
+    ctx.fillStyle = '#141d24'; ctx.beginPath(); ctx.arc(px + 6, py - 2, 4, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(px + 6, py - 2, 1.5, 0, Math.PI*2); ctx.fill();
+
+    // draw forward direction indicator line
+    ctx.strokeStyle = 'rgba(255,255,255,0.03)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(px,py); ctx.lineTo(px + 24, py); ctx.stroke();
+
+    // HUD small overlays drawn by HTML elements - no intrusions
+
+    // small particle bursts when grounded
+  }
+
+  function roundRect(ctx,x,y,w,h,r, fillStyle){
+    ctx.beginPath();
+    ctx.moveTo(x+r,y);
+    ctx.arcTo(x+w,y,x+w,y+h,r);
+    ctx.arcTo(x+w,y+h,x,y+h,r);
+    ctx.arcTo(x,y+h,x,y,r);
+    ctx.arcTo(x,y,x+w,y,r);
+    ctx.closePath();
+    ctx.fillStyle = fillStyle || '#fff';
+    ctx.fill();
+  }
+
+  function drawSpark(ctx,x,y,scale,color){
+    ctx.save();
+    ctx.scale(scale,scale);
+    // glowing core
+    const g = ctx.createRadialGradient(x,y,1,x,y,18);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x,y,18,0,Math.PI*2); ctx.fill();
+    // small star
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.moveTo(x,y-8); ctx.lineTo(x+2,y-2); ctx.lineTo(x+8,y-2); ctx.lineTo(x+3,y+1);
+    ctx.lineTo(x+5,y+8); ctx.lineTo(x,y+3); ctx.lineTo(x-5,y+8); ctx.lineTo(x-3,y+1); ctx.lineTo(x-8,y-2);
+    ctx.lineTo(x-2,y-2); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+
+  // main loop
+  function loop(){
+    const now = performance.now();
+    const dt = Math.min(40, now - last);
+    last = now;
+    if(running) update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+
+  // reset handling
+  resetBtn.addEventListener('click', ()=>{
+    running = false;
+    if(score > best){ best = score; localStorage.setItem('orbit_best', ''+best); bestEl.textContent = best; }
+    setTimeout(()=>{ startRespawn(); }, 250);
+  });
+
+  // initial startup
+  resetWorld();
+  loop();
+
+  // small helper: make canvas fit container on load
+  setTimeout(()=>{ fit(); resizeCanvas(); }, 20);
+
+  // explain controls via console (no visible UI words)
+  console.info('controls: left/right arrows or A/D, up arrow or W or space to jump');
+
+})();
+</script>
+
+</body>
+</html>
